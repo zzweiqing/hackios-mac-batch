@@ -60,8 +60,9 @@ inline unsigned nabuPerfWindowCollect(uint32_t *cursor, NabuPerfWindowSample *ou
 inline void nabuPerfWindowAggregate(const NabuPerfWindowSample *samples, unsigned n,
                                     NabuPerfWindowStats *out)
 {
+    if (!out) return;
     *out = {};
-    if (!samples || !out) return;
+    if (!samples) return;
     if (n > NabuPerfWindowCapacity) n = NabuPerfWindowCapacity;
     out->n = n;
     if (!n) return;

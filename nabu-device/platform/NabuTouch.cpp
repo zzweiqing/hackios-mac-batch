@@ -448,6 +448,96 @@ struct Frame {
   int ids[kFingers], xs[kFingers], ys[kFingers];   // normalised 0..32767
 };
 
+struct TouchReportBatch {
+  unsigned count;
+  unsigned char reports[2][1 + kFingers * 6 + 1];
+};
+
+static inline void nabuTouchEncodeSlot(unsigned char *report, unsigned slot,
+                                       bool tipDown, int id, int x, int y)
+{
+  unsigned char *f = report + 1 + slot * 6;
+  f[0] = tipDown ? 3 : 2;
+  f[1] = static_cast<unsigned char>(id);
+  f[2] = static_cast<unsigned char>(x);
+  f[3] = static_cast<unsigned char>(x >> 8);
+  f[4] = static_cast<unsigned char>(y);
+  f[5] = static_cast<unsigned char>(y >> 8);
+}
+
+// Builds 0..2 HID digitizer reports for a touch frame. When 10 contacts are
+// active in the new frame AND at least one previous contact lifted simultaneously,
+// report 0 flushes all tip-ups first (plus continuing contacts) so no tip-up
+// is silently dropped and left stuck in iOS; report 1 then publishes the new
+// down set.
+int nabuTouchBuildReports(int prevIds[10], int prevX[10], int prevY[10],
+                          const Frame &frame, TouchReportBatch &batch)
+{
+  batch = {};
+  const unsigned down = frame.count < kFingers ? frame.count : kFingers;
+  int liftedIds[kFingers] = {};
+  int liftedX[kFingers] = {}, liftedY[kFingers] = {};
+  unsigned liftedCount = 0;
+  for (unsigned j = 0; j < kFingers; ++j) {
+    const int id = prevIds[j];
+    if (id < 0) { continue; }
+    bool kept = false;
+    for (unsigned i = 0; i < down && !kept; ++i) { kept = frame.ids[i] == id; }
+    if (!kept) {
+      liftedIds[liftedCount] = id;
+      liftedX[liftedCount] = prevX[j];
+      liftedY[liftedCount] = prevY[j];
+      ++liftedCount;
+    }
+  }
+  if (down + liftedCount == 0) {
+    for (unsigned j = 0; j < kFingers; ++j) { prevIds[j] = -1; }
+    return 0;
+  }
+  if (down + liftedCount <= kFingers) {
+    unsigned char *r = batch.reports[0];
+    r[0] = 1;
+    unsigned slot = 0;
+    for (unsigned i = 0; i < down; ++i, ++slot) {
+      nabuTouchEncodeSlot(r, slot, true, frame.ids[i], frame.xs[i], frame.ys[i]);
+    }
+    for (unsigned k = 0; k < liftedCount; ++k, ++slot) {
+      nabuTouchEncodeSlot(r, slot, false, liftedIds[k], liftedX[k], liftedY[k]);
+    }
+    r[1 + kFingers * 6] = static_cast<unsigned char>(slot);
+    batch.count = 1;
+  } else {
+    unsigned char *r0 = batch.reports[0];
+    r0[0] = 1;
+    unsigned slot0 = 0;
+    for (unsigned k = 0; k < liftedCount && slot0 < kFingers; ++k, ++slot0) {
+      nabuTouchEncodeSlot(r0, slot0, false, liftedIds[k], liftedX[k], liftedY[k]);
+    }
+    for (unsigned i = 0; i < down && slot0 < kFingers; ++i) {
+      bool wasDown = false;
+      for (unsigned j = 0; j < kFingers && !wasDown; ++j) {
+        wasDown = prevIds[j] == frame.ids[i];
+      }
+      if (wasDown) {
+        nabuTouchEncodeSlot(r0, slot0++, true, frame.ids[i], frame.xs[i], frame.ys[i]);
+      }
+    }
+    r0[1 + kFingers * 6] = static_cast<unsigned char>(slot0);
+    unsigned char *r1 = batch.reports[1];
+    r1[0] = 1;
+    for (unsigned i = 0; i < down; ++i) {
+      nabuTouchEncodeSlot(r1, i, true, frame.ids[i], frame.xs[i], frame.ys[i]);
+    }
+    r1[1 + kFingers * 6] = static_cast<unsigned char>(down);
+    batch.count = 2;
+  }
+  for (unsigned j = 0; j < kFingers; ++j) {
+    prevIds[j] = j < down ? frame.ids[j] : -1;
+    if (j < down) { prevX[j] = frame.xs[j]; prevY[j] = frame.ys[j]; }
+  }
+  return static_cast<int>(batch.count);
+}
+
 }  // namespace
 
 // --------------------------------------------------------- HID digitizer
@@ -510,41 +600,16 @@ class NabuTouchHid : public IOHIDDevice {
   void send(const Frame &frame)
   {
     if (!hasEventDriver()) { return; }
-    unsigned char report[1 + kFingers * 6 + 1] = {1};
-    unsigned slot = 0;
-    for (unsigned i = 0; i < frame.count && slot < kFingers; ++i, ++slot) {
-      unsigned char *f = report + 1 + slot * 6;
-      f[0] = 3;   // tip, valid
-      f[1] = static_cast<unsigned char>(frame.ids[i]);
-      f[2] = static_cast<unsigned char>(frame.xs[i]); f[3] = static_cast<unsigned char>(frame.xs[i] >> 8);
-      f[4] = static_cast<unsigned char>(frame.ys[i]); f[5] = static_cast<unsigned char>(frame.ys[i] >> 8);
+    TouchReportBatch batch;
+    nabuTouchBuildReports(prevIds, prevX, prevY, frame, batch);
+    for (unsigned idx = 0; idx < batch.count; ++idx) {
+      IOBufferMemoryDescriptor *buffer =
+          IOBufferMemoryDescriptor::withBytes(batch.reports[idx], sizeof(batch.reports[idx]), kIODirectionNone);
+      IOReturn result = buffer ? handleReport(buffer, 0, 0) : kIOReturnNoMemory;
+      OSSafeReleaseNULL(buffer);
+      nabu_touch_stats[4] = nabu_touch_stats[4] + 1;
+      nabu_touch_stats[5] = static_cast<uint32_t>(result);
     }
-    const unsigned down = slot;
-    // Identifiers that were down and are gone: one tip-up entry at the last position.
-    for (unsigned j = 0; j < kFingers; ++j) {
-      const int id = prevIds[j];
-      if (id < 0) { continue; }
-      bool kept = false;
-      for (unsigned i = 0; i < down && !kept; ++i) { kept = frame.ids[i] == id; }
-      if (kept || slot >= kFingers) { continue; }
-      unsigned char *f = report + 1 + slot * 6;
-      f[0] = 2;   // tip up, valid
-      f[1] = static_cast<unsigned char>(id);
-      f[2] = static_cast<unsigned char>(prevX[j]); f[3] = static_cast<unsigned char>(prevX[j] >> 8);
-      f[4] = static_cast<unsigned char>(prevY[j]); f[5] = static_cast<unsigned char>(prevY[j] >> 8);
-      ++slot;
-    }
-    for (unsigned j = 0; j < kFingers; ++j) {
-      prevIds[j] = j < down ? frame.ids[j] : -1;
-      if (j < down) { prevX[j] = frame.xs[j]; prevY[j] = frame.ys[j]; }
-    }
-    if (!slot) { return; }
-    report[1 + kFingers * 6] = static_cast<unsigned char>(slot);
-    IOBufferMemoryDescriptor *buffer = IOBufferMemoryDescriptor::withBytes(report, sizeof(report), kIODirectionNone);
-    IOReturn result = buffer ? handleReport(buffer, 0, 0) : kIOReturnNoMemory;
-    OSSafeReleaseNULL(buffer);
-    nabu_touch_stats[4] = nabu_touch_stats[4] + 1;
-    nabu_touch_stats[5] = static_cast<uint32_t>(result);
   }
 
 public:
@@ -859,6 +924,10 @@ void touchThread(void *, wait_result_t)
         } else if (wdtPattern && ++wdtRun > 10) {
           TLOG("firmware reset pattern; downloading again");
           wdtRun = 0;
+          if (lastFingers) {
+            hid->deliver(Frame{});
+            lastFingers = 0;
+          }
           if (!ntDownload(fw)) { TLOG("re-download failed; stopped"); return; }
         }
       }
@@ -872,16 +941,26 @@ void touchThread(void *, wait_result_t)
   }
 }
 
+uint32_t gTouchStarted = 0;
+
 }  // namespace
 
 extern "C" bool nabu_touch_publish(IOService *platform)
 {
+  if (!platform) { return false; }
   uint32_t enabled = 0;
   if (!PE_parse_boot_argn("nabu-touch", &enabled, sizeof(enabled)) || enabled != 1) { return false; }
+  uint32_t expected = 0;
+  if (!__atomic_compare_exchange_n(&gTouchStarted, &expected, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+    return true;
+  }
   platform->retain();
   gPlatform = platform;
   thread_t thread;
   if (kernel_thread_start(touchThread, nullptr, &thread) != KERN_SUCCESS) {
+    gPlatform = nullptr;
+    platform->release();
+    __atomic_store_n(&gTouchStarted, 0, __ATOMIC_RELEASE);
     TLOG("worker thread start failed");
     return false;
   }

@@ -3,8 +3,8 @@
  * Mechanism adapted from supplied patches/nabu-power/NabuCpuFreq.h
  * SHA256 5a6e288c8c36326867c10862993827a39e102e47ec0b0c0fd9a2ff82db24c771.
  * The BSD-2-Clause-Patent text is in nabu-device/LICENSE.
- * No donor kernel ABI is used. The high bound is an observed firmware row,
- * not a copied donor maximum frequency. */
+ * No donor kernel ABI is used. The high bound is the highest full-cluster
+ * observed firmware LUT row (L3 interconnect domain allows zero core counts). */
 #ifndef NABU_CPU_FREQ_H
 #define NABU_CPU_FREQ_H
 #include <stdint.h>
@@ -12,7 +12,7 @@
 namespace NabuCpuFreqPolicy {
 enum {Domains=4,MaxCpus=8,Rows=40};
 struct Table {uint32_t khz[Rows]{};unsigned rows=0,low=0,warm=0,high=0;};
-inline bool decode(const uint32_t *words,unsigned initial,Table &out) {
+inline bool decode(const uint32_t *words,unsigned initial,Table &out,bool requireCores=true) {
     if(!words)return false;
     Table t;unsigned cores[Rows]{},most=0;
     for(unsigned i=0;i<Rows;++i) {
@@ -23,15 +23,17 @@ inline bool decode(const uint32_t *words,unsigned initial,Table &out) {
         t.khz[i]=hz;cores[i]=(words[i]>>16)&7;t.rows=i+1;
         if(cores[i]>most)most=cores[i];
     }
-    if(!most||t.rows<2||initial>=t.rows||cores[initial]!=most)return false;
-    t.high=initial;t.low=initial;t.warm=initial;
-    bool found=false,warm=false;
-    for(unsigned i=0;i<=initial;++i)if(cores[i]==most) {
+    if((requireCores&&!most)||t.rows<2||initial>=t.rows||cores[initial]!=most)return false;
+    bool found=false;
+    for(unsigned i=0;i<t.rows;++i)if(cores[i]==most) {
         if(!found){t.low=i;found=true;}
-        if(uint64_t(t.khz[i])*3<=uint64_t(t.khz[initial])*2){t.warm=i;warm=true;}
+        t.high=i;
     }
     if(!found)return false;
-    if(!warm)t.warm=t.low;
+    t.warm=t.low;
+    for(unsigned i=t.low;i<=t.high;++i)if(cores[i]==most) {
+        if(uint64_t(t.khz[i])*3<=uint64_t(t.khz[t.high])*2)t.warm=i;
+    }
     out=t;return true;
 }
 inline bool temperature(const uint32_t *values,unsigned count,int32_t &hottest) {

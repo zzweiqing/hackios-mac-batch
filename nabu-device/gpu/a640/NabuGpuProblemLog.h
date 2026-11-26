@@ -14,7 +14,9 @@ struct NabuGpuProblemEntry {
     char name[20]{},text[64]{};
 };
 static IOLock *nabu_gpu_problem_lock;
-static NabuGpuProblemEntry nabu_gpu_problem_entries[8];
+static constexpr unsigned kNabuGpuProblemSlots=24;
+static constexpr unsigned kNabuGpuProblemMaxRecords=192;
+static NabuGpuProblemEntry nabu_gpu_problem_entries[kNabuGpuProblemSlots];
 static inline void nabu_gpu_problem_log_initialize()
 {
     nabu_gpu_problem_lock=IOLockAlloc(); // Logging remains disabled if allocation fails.
@@ -34,7 +36,7 @@ static inline void nabu_gpu_problem_log_marker(uint32_t value)
             candidate.pid=pid;proc_selfname(candidate.name,sizeof(candidate.name));entry=&candidate;break;
         }
     }
-    if(entry && entry->records<96) {
+    if(entry && entry->records<kNabuGpuProblemMaxRecords) {
         if(value==0x6d00) {
             entry->length=0;entry->text[0]=0;entry->active=true;
         } else if(value==0x6dff && entry->active) {

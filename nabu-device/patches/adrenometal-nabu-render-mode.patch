@@ -56,7 +56,7 @@
 -  row("%s","V pipe unreadable");
 +  row("%s","RM1 unavailable format-error");
   if(headPhasesReadable)
-   row("J phase-us s%llu settle%llu post%llu c%llu settle%llu post%llu",
+   row("J phase-us s%llu/%llu/%llu c%llu/%llu/%llu",
 @@ -2287,6 +2296,12 @@
     (unsigned long long)headPhases[3],(unsigned long long)headPhases[4],(unsigned long long)headPhases[5]);
   else

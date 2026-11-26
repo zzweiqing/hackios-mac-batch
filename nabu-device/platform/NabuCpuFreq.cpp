@@ -75,7 +75,7 @@ __attribute__((noinline)) static void run() {
         regs[d]=reinterpret_cast<volatile uint32_t *>(osm+(physical[d]-0x18320000));
         uint32_t words[Rows];for(unsigned n=0;n<Rows;++n)words[n]=regs[d][(0x110+n*32)/4];
         requested[d]=regs[d][0x920/4];
-        if(!(regs[d][0]&1)||!decode(words,requested[d],tables[d])) {
+        if(!(regs[d][0]&1)||!decode(words,requested[d],tables[d],d!=0)) {
             IOLog("NABU CPUFREQ: domain=%u inactive/invalid firmware LUT; no votes\n",d);return;
         }
         requests[d]=regs[d][0xbc/4]&1?cores[d]:1;
@@ -94,7 +94,9 @@ __attribute__((noinline)) static void run() {
     };
     Demand small,fast;unsigned cap=0;uint64_t then=mach_absolute_time();
     if(nabu_cpufreq_sample_idle(previous,MaxCpus,&count)||count!=topology->num_cpus)return;
-    IOLog("NABU CPUFREQ: governor enabled count=%u sample=100ms; upper rows observed at boot\n",count);
+    IOLog("NABU CPUFREQ: governor enabled count=%u sample=100ms; bounds=%u-%u/%u-%u/%u-%u/%u-%u\n",count,
+        tables[0].low,tables[0].high,tables[1].low,tables[1].high,
+        tables[2].low,tables[2].high,tables[3].low,tables[3].high);
     for(unsigned sample=0;;++sample) {
         IOSleep(100);
         unsigned peaks[Domains]{};uint64_t values[MaxCpus]{};unsigned nowCount=0;

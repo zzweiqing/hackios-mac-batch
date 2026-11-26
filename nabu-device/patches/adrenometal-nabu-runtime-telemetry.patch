@@ -37,7 +37,7 @@
  static CommitRecord gCommitRing[32];
  static std::mutex gCommitLock;
  static std::mutex gProblemLock;
-@@ -1367,26 +1370,32 @@
+@@ -1367,26 +1370,31 @@
   }
   self.failedLocally=YES;gCommitFailures++;
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT,0),^{[self finish];});
@@ -47,9 +47,10 @@
   const uint64_t began=nowUs();
   if(!self.failedLocally)nmb_command_buffer_wait(_handle,0);
 + gTimeRuntimeWaitCompleted.add(began);
-+ const uint64_t handlersBegan=nowUs();
-  dispatch_group_wait(_handlers,DISPATCH_TIME_FOREVER);
-+ gTimeHandlerWaitCompleted.add(handlersBegan);
+- dispatch_group_wait(_handlers,DISPATCH_TIME_FOREVER);
++ // Handler delivery on completionQueue is decoupled from Metal's waitUntilCompleted
++ // to avoid waiting cycles when a caller sits on completionQueue or waits inside a handler.
++ gTimeHandlerWaitCompleted.add(nowUs());
   gTimeWaitCompleted.add(began);
  }
  - (void)waitUntilScheduled {
@@ -59,9 +60,9 @@
    NBLOG(@"native-metal: waitUntilScheduled refused: %@",lastError());return;
   }
 + gTimeRuntimeWaitScheduled.add(began);
-+ const uint64_t handlersBegan=nowUs();
-  dispatch_group_wait(_schedulingHandlers,DISPATCH_TIME_FOREVER);
-+ gTimeHandlerWaitScheduled.add(handlersBegan);
+- dispatch_group_wait(_schedulingHandlers,DISPATCH_TIME_FOREVER);
++ // Decoupled from _schedulingHandlers to prevent self-deadlock on the scheduled callback path.
++ gTimeHandlerWaitScheduled.add(nowUs());
   gTimeWaitScheduled.add(began);
  }
  @end
@@ -70,7 +71,7 @@
  static void completed(void *context) {
   gCompleted++;
   NBCommandBuffer *commandBuffer=(__bridge_transfer NBCommandBuffer *)context;
-@@ -2243,29 +2252,51 @@
+@@ -2243,29 +2251,51 @@
  }
  // The telemetry table the plugin streams to the kernel's log: newline-separated rows of at most 90 characters.
  extern "C" size_t native_bridge_metal_telemetry(char *out,size_t size) {
@@ -101,7 +102,7 @@
 + else
 +  row("%s","V pipe unreadable");
 + if(headPhasesReadable)
-+  row("J phase-us s%llu settle%llu post%llu c%llu settle%llu post%llu",
++  row("J phase-us s%llu/%llu/%llu c%llu/%llu/%llu",
 +   (unsigned long long)headPhases[0],(unsigned long long)headPhases[1],(unsigned long long)headPhases[2],
 +   (unsigned long long)headPhases[3],(unsigned long long)headPhases[4],(unsigned long long)headPhases[5]);
 + else
