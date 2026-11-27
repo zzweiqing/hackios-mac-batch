@@ -27,6 +27,8 @@ static const NabuPerfGpuLevel nabuPerfGpuLevels[6] = {
  * highest LUT entry, so no real frequency is privileged. */
 #define NABU_PERF_MAX_MHZ 0xffffffffu
 #define NABU_PERF_MAX_STEPS 16
+#define NABU_PERF_GPU_DDR_MIN_KBPS 8363000u
+#define NABU_PERF_GPU_DDR_MAX_KBPS 15000000u
 
 struct NabuPerfStep {
     uint32_t baseline;    /* 1 = atom 0: restore everything, set nothing */
@@ -41,6 +43,7 @@ struct NabuPerfConfig {
     uint32_t malformed;
     uint32_t gpuLevel;        /* 1..6 HFI index, 0 = legacy/none */
     uint32_t gpuReqMHz;       /* parsed g operand */
+    uint32_t gpuDdrKbps;      /* optional level-6 DDR vote override, 0 = LUT default */
     uint32_t cpuTargetMHz[3]; /* little, mid, prime; 0 = untouched */
     uint32_t l3TargetMHz;     /* 0 = untouched */
     uint32_t schedStartSec;   /* a<sec> kernel uptime start, 0 = unset */
@@ -186,7 +189,7 @@ inline NabuPerfConfig nabuPerfParse(const char *args)
     if (!value) return config;
     const char *end = value;
     while (*end && *end != ' ') ++end;
-    bool bad = false, hasA = false, hasR = false, hasT = false;
+    bool bad = false, hasA = false, hasD = false, hasR = false, hasT = false;
     const char *p = value;
     while (p < end) {
         const char *comma = p;
@@ -200,6 +203,10 @@ inline NabuPerfConfig nabuPerfParse(const char *args)
         } else if (p[0] == 'g') {
             if (!nabuPerfDigits(p + 1, n - 1, &number)) bad = true;
             else { config.gpuReqMHz = number; config.gpuLevel = nabuPerfGpuLevelIndex(number); }
+        } else if (p[0] == 'd') {
+            if (!nabuPerfDigits(p + 1, n - 1, &number) || hasD ||
+                number < NABU_PERF_GPU_DDR_MIN_KBPS || number > NABU_PERF_GPU_DDR_MAX_KBPS) bad = true;
+            else { hasD = true; config.gpuDdrKbps = number; }
         } else if (p[0] == 'l') {
             if (!nabuPerfDigits(p + 1, n - 1, &number)) bad = true;
             else config.l3TargetMHz = number;
@@ -242,6 +249,7 @@ inline NabuPerfConfig nabuPerfParse(const char *args)
         config.malformed = 1;
         config.gpuLevel = 0;
         config.gpuReqMHz = 0;
+        config.gpuDdrKbps = 0;
         for (unsigned i = 0; i < 3; ++i) config.cpuTargetMHz[i] = 0;
         config.l3TargetMHz = 0;
         config.schedStartSec = 0;

@@ -707,6 +707,8 @@ def main():
     p.add_argument('--hall-sensor', action='store_true', help='Build opt-in Hall GPIO sampling')
     p.add_argument('--dpu-snapshot', action='store_true',
                    help='Build the read-only DPU topology/cadence snapshot diagnostic')
+    p.add_argument('--dpu-vblank', action='store_true',
+                   help='Compile the opt-in D3 hardware VBlank interrupt monitor')
     p.add_argument('--backlight', action='store_true',
                    help='Build the opt-in read-only KTZ8866 backlight probe')
     p.add_argument('--backlight-power', action='store_true',
@@ -728,6 +730,8 @@ def main():
     if args.dpu_snapshot and (args.profile not in (UFS_GPU_PROFILE, UFS_GPU_METAL_PROFILE) or
                               not args.capture_logs):
         raise SystemExit('DPU snapshot requires a captured A640 GPU profile')
+    if args.dpu_vblank and (args.profile != UFS_GPU_METAL_PROFILE or not args.capture_logs):
+        raise SystemExit('DPU VBlank requires the captured full-source Metal profile')
     if args.backlight and (args.profile not in UFS_OWNER_PROFILES or not args.capture_logs):
         raise SystemExit('Backlight self-test requires a captured hardware UFS owner profile')
     if args.backlight_power and (not args.backlight or not args.capture_logs or
@@ -852,6 +856,10 @@ def main():
     from nabu_peripheral_ci import prepare as prepare_peripherals
     peripherals = prepare_peripherals(args.upstream, args.device, cpufreq=args.cpufreq,
                                       sensor_clock=args.sensor_clock, usb_abi_reference=args.usb_abi_reference)
+    dpu_vblank = None
+    if args.dpu_vblank:
+        from nabu_dpu_vblank_ci import enable_dpu_vblank
+        dpu_vblank = enable_dpu_vblank(args.upstream, args.device)
     signature_scan = (prepare_signature_scan(args.upstream)
                       if 'CONFIG_XNU_NATIVE_CS_HASH_CACHE=y' in options else None)
     args.report.parent.mkdir(parents=True, exist_ok=True)
@@ -893,6 +901,7 @@ def main():
         'peripherals': peripherals,
         'hall_sensor': hall_sensor,
         'dpu_snapshot': dpu_snapshot,
+        'dpu_vblank': dpu_vblank,
         'backlight': backlight,
         'vc_text_scale': {'argument': VC_TEXT_SCALE['argument'],
                           'default': VC_TEXT_SCALE['default'],

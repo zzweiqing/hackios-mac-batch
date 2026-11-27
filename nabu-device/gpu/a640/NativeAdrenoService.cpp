@@ -1294,7 +1294,7 @@ IOReturn A640State::start()
     IOLog("NativeAdrenoA6xx: enabling CX clocks and parent votes\n");
     const NativeAdrenoA6xxIo io{this,read,write,delay};
     status=power_.enableCx(io,resources_.aopDoorbellOffset,resources_.aopDoorbellValue,
-        nabuPerfConfig.tableLevel);
+        nabuPerfConfig.tableLevel,nabuPerfConfig.gpuDdrKbps);
     if(status) {
         return fail(status);
     }
@@ -1334,9 +1334,11 @@ IOReturn A640State::start()
         const NabuPerfGpuLevel &info=nabuPerfGpuLevels[level-1];
         const unsigned fallback=nabuPerfConfig.gpuLevel>1 &&
             power_.tables().performance[0]<=2?1u:0u;
+        const uint32_t activeKbps=(!fallback && level==6 && nabuPerfConfig.gpuDdrKbps)?
+            nabuPerfConfig.gpuDdrKbps:info.ddrKbps;
         IOLog("NabuPerf: gpu level req_mhz=%u idx=%u mhz=%u arc=%08x bw_case=%u kbps=%u hfi_ack=%08x fallback=%u\n",
             nabuPerfConfig.gpuReqMHz,level,info.freqKHz,
-            power_.tables().performance[2+3*level],info.bwCase,info.ddrKbps,
+            power_.tables().performance[2+3*level],info.bwCase,activeKbps,
             gmu_.report().performanceVote,fallback);
     }
     if(status) {

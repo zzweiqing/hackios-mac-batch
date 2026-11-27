@@ -112,7 +112,7 @@ def selected_files(upstream):
         for path in sorted(directory.rglob('*')):
             if path.is_dir():
                 continue
-            if relative == 'armdt-platform' and path.relative_to(directory).parts[0] == 'peripherals':
+            if relative == 'armdt-platform' and path.relative_to(directory).parts[0] in ('peripherals', 'dpu-vblank'):
                 continue  # Collected once, including sources and generated proofs, below.
             if path.suffix == '.a' or path.name in report_names or path.name in (
                     'namespace.h', 'inputs.S', 'NativeVirtioBlock.cpp', 'ArmDTPlatform.cpp',
@@ -135,7 +135,8 @@ def selected_files(upstream):
                     'NativeRamBlock.o', 'NativeRamBlock.cpp', 'compile.log', 'NabuGpuUserprobeAddon.h', 'PersistOverlay.h', 'DirectDisk.h'):
                 add(path, path.relative_to(work))
 
-    for directory in (build / 'armdt-platform/peripherals', build / 'nabu-cpufreq'):
+    for directory in (build / 'armdt-platform/peripherals', build / 'armdt-platform/dpu-vblank',
+                      build / 'nabu-cpufreq', build / 'nabu-dpu-vblank'):
         if directory.is_dir():
             for path in sorted(directory.rglob('*')):
                 if path.is_file():
@@ -325,6 +326,10 @@ def selected_sources(device):
     sources += [(source_dir / 'nabu_dpu_snapshot_ci.py', 'source-ci/nabu_dpu_snapshot_ci.py')]
     sources += [(device / 'platform' / name, 'device/platform/' + name)
                 for name in ('NabuDpuSnapshot.h', 'NabuDpuSnapshot.cpp')]
+    sources += [(source_dir / 'nabu_dpu_vblank_ci.py', 'source-ci/nabu_dpu_vblank_ci.py'),
+                (device / 'scripts/nabu_dpu_vblank_source.py', 'device/scripts/nabu_dpu_vblank_source.py')]
+    sources += [(device / 'platform' / name, 'device/platform/' + name)
+                for name in ('NabuDpuVBlank.h', 'NabuDpuVBlank.cpp')]
     sources += [(device / 'scripts/nabu_hall_source.py', 'device/scripts/nabu_hall_source.py')]
     sources += [(device / 'scripts/nabu_capture_source.py', 'device/scripts/nabu_capture_source.py'),
                 (device / 'platform/NabuUsbProbe.cpp', 'device/platform/NabuUsbProbe.cpp'),
@@ -503,6 +508,12 @@ def main():
                     args.upstream, args.device, candidate, prepared)
                 summary['dpu_snapshot_qualified_statically'] = (
                     manifest['dpu_snapshot_qualification']['compiled'])
+            if prepared.get('dpu_vblank') is not None:
+                from nabu_dpu_vblank_ci import qualify_candidate as qualify_dpu_vblank
+                manifest['dpu_vblank_qualification'] = qualify_dpu_vblank(
+                    args.upstream, args.device, candidate, prepared)
+                summary['dpu_vblank_qualified_statically'] = (
+                    manifest['dpu_vblank_qualification']['compiled'])
             from nabu_peripheral_qualification import qualify_candidate as qualify_peripherals
             manifest['peripheral_qualification'] = qualify_peripherals(args.upstream, args.device, candidate, prepared)
             summary['peripherals_qualified_statically'] = True

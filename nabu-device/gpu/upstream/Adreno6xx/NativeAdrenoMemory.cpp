@@ -64,7 +64,10 @@ enum : size_t {
     BackingCacheEntries=64,
     BackingCacheBytes=64u*1024u*1024u,
     BackingCacheObjectBytes=16u*1024u*1024u,
-    BackingCacheLowPages=32768
+    /* Usable XNU RAM window (~2.94 GiB after Data RAM disk) shrinks below 128 MiB
+     * under UI load; keep pressure threshold at 32 MiB so cache entries aren't
+     * continually thrashed (AllocationRetry still drains on actual OOM). */
+    BackingCacheLowPages=8192
 };
 
 /* CachedBacking owns storage after all user and GPU mappings are removed.
@@ -590,10 +593,13 @@ IOReturn NativeAdrenoMemory::allocate(size_t bytes,unsigned bits,bool contiguous
     }
     {
         MemoryStageTime elapsed(MemorySpans,bytes);
-        for(size_t offset=0;offset<bytes;offset+=4096) {
+        for(size_t offset=0;offset<bytes;) {
             IOByteCount length=0;
             const addr64_t physical=storage_.descriptor->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);
-            if(!physical || (physical&4095) || length<4096 || physical>=limit || 4096>limit-physical) {
+            const size_t remaining=bytes-offset;
+            const size_t avail=length>remaining?remaining:size_t(length);
+            const size_t step=avail&~size_t(4095);
+            if(!physical || (physical&4095) || step<4096 || physical>=limit || step>limit-physical) {
                 status=kIOReturnUnsupported;
                 goto failed;
             }
@@ -603,10 +609,11 @@ IOReturn NativeAdrenoMemory::allocate(size_t bytes,unsigned bits,bool contiguous
             }
             if(storage_.span_count &&
                 physical==storage_.spans[storage_.span_count-1].physical+storage_.spans[storage_.span_count-1].bytes) {
-                storage_.spans[storage_.span_count-1].bytes+=4096;
+                storage_.spans[storage_.span_count-1].bytes+=step;
             } else {
-                storage_.spans[storage_.span_count++]={offset,physical,4096,write_combined?0u:1u};
+                storage_.spans[storage_.span_count++]={offset,physical,step,write_combined?0u:1u};
             }
+            offset+=step;
         }
     }
     {
@@ -716,29 +723,37 @@ IOReturn NativeAdrenoMemory::importTask(void *task,uint64_t address,size_t bytes
         storage_.spans[0]={0,firmware_physical,bytes,0};
         storage_.span_count=1;
         cpu_cache_mode_=NativeAdrenoCpuCacheMode::FirmwareUncached;
-    } else for(size_t offset=0;offset<bytes;offset+=4096) {
+    } else for(size_t offset=0;offset<bytes;) {
         IOByteCount length=0;
-        addr64_t physical=imported_->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);
-        if(!physical || (physical&4095) || length<4096 || physical>=limit || 4096>limit-physical)
+        const addr64_t physical=imported_->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);
+        const size_t remaining=bytes-offset;
+        const size_t avail=length>remaining?remaining:size_t(length);
+        const size_t step=avail&~size_t(4095);
+        if(!physical || (physical&4095) || step<4096 || physical>=limit || step>limit-physical)
             {native_adreno_import_stage=18;native_adreno_import_fail_pa=physical;native_adreno_import_fail_offset=offset;
              status=kIOReturnUnsupported;goto failed;}
-        const NativeAdrenoCpuCacheMode mode=NativeAdrenoQueryPageCacheMode(physical);
-        if(mode==NativeAdrenoCpuCacheMode::Unknown) {
-            status=kIOReturnUnsupported;
-            goto failed;
+        for(size_t sub=0;sub<step;sub+=4096) {
+            const addr64_t pagePhysical=physical+sub;
+            const size_t pageOffset=offset+sub;
+            const NativeAdrenoCpuCacheMode mode=NativeAdrenoQueryPageCacheMode(pagePhysical);
+            if(mode==NativeAdrenoCpuCacheMode::Unknown) {
+                status=kIOReturnUnsupported;
+                goto failed;
+            }
+            if(!pageOffset) {
+                cpu_cache_mode_=mode;
+            } else if(cpu_cache_mode_!=mode) {
+                cpu_cache_mode_=NativeAdrenoCpuCacheMode::Mixed;
+            }
+            const unsigned writeback=mode==NativeAdrenoCpuCacheMode::Cached?1u:0u;
+            if(storage_.span_count && storage_.spans[storage_.span_count-1].writeback==writeback &&
+                pagePhysical==storage_.spans[storage_.span_count-1].physical+storage_.spans[storage_.span_count-1].bytes) {
+                storage_.spans[storage_.span_count-1].bytes+=4096;
+            } else {
+                storage_.spans[storage_.span_count++]={pageOffset,pagePhysical,4096,writeback};
+            }
         }
-        if(!offset) {
-            cpu_cache_mode_=mode;
-        } else if(cpu_cache_mode_!=mode) {
-            cpu_cache_mode_=NativeAdrenoCpuCacheMode::Mixed;
-        }
-        const unsigned writeback=mode==NativeAdrenoCpuCacheMode::Cached?1u:0u;
-        if(storage_.span_count && storage_.spans[storage_.span_count-1].writeback==writeback &&
-            physical==storage_.spans[storage_.span_count-1].physical+storage_.spans[storage_.span_count-1].bytes) {
-            storage_.spans[storage_.span_count-1].bytes+=4096;
-        } else {
-            storage_.spans[storage_.span_count++]={offset,physical,4096,writeback};
-        }
+        offset+=step;
     }
     native_adreno_import_stage=19;
     native_adreno_pool_stats[7]=native_adreno_pool_stats[7]+(uint32_t)storage_.span_count;

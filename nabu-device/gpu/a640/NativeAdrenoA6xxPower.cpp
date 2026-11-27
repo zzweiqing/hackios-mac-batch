@@ -173,7 +173,7 @@ IOReturn NativeAdrenoA6xxPower::ring()
     return write(NativeAdrenoA6xxAopDoorbell, doorbellOffset_, doorbellValue_);
 }
 
-IOReturn NativeAdrenoA6xxPower::buildTables(uint32_t requestedLevel)
+IOReturn NativeAdrenoA6xxPower::buildTables(uint32_t requestedLevel, uint32_t topDdrKbps)
 {
     constexpr unsigned ResourceCount = 10;
     static const char *const names[] = {
@@ -434,6 +434,10 @@ IOReturn NativeAdrenoA6xxPower::buildTables(uint32_t requestedLevel)
     const uint32_t ddrWidths[3]={16,4,4},cnocWidths[3]={8,8,8};
     uint32_t ddrKbps[6];
     for(unsigned level=0;level<6;++level)ddrKbps[level]=nabuPerfGpuLevels[level].ddrKbps;
+    if(multi && topDdrKbps>=NABU_PERF_GPU_DDR_MIN_KBPS && topDdrKbps<=NABU_PERF_GPU_DDR_MAX_KBPS) {
+        ddrKbps[5]=topDdrKbps;
+        IOLog("NativeAdrenoA6xx: NabuPerf top DDR override=%u KB/s\n",ddrKbps[5]);
+    }
     bandwidthGroup(ddr,ddrWidths,ddrKbps,multi?6:1,23,31,8,4);
     const uint32_t cnocKbps[1]={100};
     bandwidthGroup(cnoc,cnocWidths,cnocKbps,1,5,11,6,3);
@@ -783,7 +787,8 @@ IOReturn NativeAdrenoA6xxPower::setSource(uint32_t command, uint32_t configurati
 }
 
 IOReturn NativeAdrenoA6xxPower::enableCx(const NativeAdrenoA6xxIo &io,
-    uint32_t doorbellOffset, uint32_t doorbellValue, uint32_t gpuLevel)
+    uint32_t doorbellOffset, uint32_t doorbellValue, uint32_t gpuLevel,
+    uint32_t gpuDdrKbps)
 {
     if (cxReady_ || !io.read32 || !io.write32 || !io.delayUs || (doorbellOffset & 3) ||
         !doorbellValue) {
@@ -794,7 +799,7 @@ IOReturn NativeAdrenoA6xxPower::enableCx(const NativeAdrenoA6xxIo &io,
     doorbellValue_ = doorbellValue;
     report_ = {};
     report_.phase = CommandDatabase;
-    IOReturn result = buildTables(gpuLevel);
+    IOReturn result = buildTables(gpuLevel, gpuDdrKbps);
     if (result) {
         return result;
     }

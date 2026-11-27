@@ -29,6 +29,12 @@ NABU_PATCHES = ('patches/mesa-turnip-a640-trace-guard.patch',)
 # Opt-in donor-port patch (turnip-submit-range-dedup, markers stripped). Appended to the applied
 # series only when --turnip-range-dedup is passed, so the default build produces the same library.
 RANGE_DEDUP_PATCH = 'patches/turnip-nabu-submit-range-dedup.patch'
+# Opt-in CS resource-range hash index + descriptor-set dedup patches. Appended only when
+# --turnip-cs-dedup is passed, leaving default and --turnip-range-dedup builds unchanged.
+CS_DEDUP_PATCHES = (
+    'patches/turnip-nabu-cs-range-index.patch',
+    'patches/turnip-nabu-descriptor-set-dedup.patch',
+)
 TURNIP_BUILDER_SHA256 = '16243c028683d3f7d1e654db7988d41d1651abe71b6525b127d27441912865ff'
 PYTHON_PACKAGES = ('meson==1.6.1', 'mako==1.3.8', 'pyyaml==6.0.2', 'packaging==24.2')
 
@@ -121,6 +127,8 @@ def main():
                         help='matched render-mode comparison with pass counters; requires --worker-opt; keeps nocb')
     parser.add_argument('--turnip-range-dedup', action='store_true',
                         help='opt-in exact raw submit-range dedup patch (markers stripped); default build unchanged')
+    parser.add_argument('--turnip-cs-dedup', action='store_true',
+                        help='opt-in CS resource range hash index + descriptor-set dedup patches; default build unchanged')
     parser.add_argument('--async-fix', action='store_true',
                         help='qualify and build asynchronous Metal creation on the four-patch plugin baseline')
     parser.add_argument('--completion-fix', action='store_true',
@@ -161,7 +169,11 @@ def main():
     upstream_pins_sha256 = sha(pins_path)
     # build-turnip-darwin.py re-runs the recorded-series identity check, so the nabu patches join the
     # recorded series (after the upstream 19) instead of being applied outside it.
-    applied_nabu_patches = NABU_PATCHES + ((RANGE_DEDUP_PATCH,) if args.turnip_range_dedup else ())
+    applied_nabu_patches = (
+        NABU_PATCHES
+        + ((RANGE_DEDUP_PATCH,) if args.turnip_range_dedup else ())
+        + (CS_DEDUP_PATCHES if args.turnip_cs_dedup else ())
+    )
     for patch in applied_nabu_patches:
         recorded = 'patches/mesa/' + Path(patch).name
         require(not (root / recorded).exists(), 'nabu patch name collides with an upstream patch')
@@ -198,6 +210,7 @@ def main():
                   upstream_pins_sha256=upstream_pins_sha256, recorded_pins_sha256=sha(pins_path),
                   disk_cache=disk_cache, worker_opt=args.worker_opt, turnip_render_mode=args.turnip_render_mode,
                   turnip_range_dedup=args.turnip_range_dedup,
+                  turnip_cs_dedup=args.turnip_cs_dedup,
                   abi_header_sha256=sha(abi / 'NativeAdrenoABI.h'), build_returncode=result.returncode,
                   library_built=library.is_file(), gpu_exercised=False, runtime_qualified=False)
     if library.is_file():

@@ -56,16 +56,31 @@ static bool readTemperature(volatile uint32_t *regs,int32_t &value) {
 }
 __attribute__((noinline)) static void run() {
     const auto topology=ml_get_topology_info();
-    if(!topology||!topology->cpus||!topology->num_cpus||topology->num_cpus>MaxCpus)return;
+    if(!topology||!topology->cpus||!topology->num_cpus||topology->num_cpus>MaxCpus) {
+        IOLog("NABU CPUFREQ: invalid topology; no votes\n");return;
+    }
     unsigned domain[MaxCpus];bool seen[MaxCpus]{};
     for(unsigned n=0;n<topology->num_cpus;++n) {
         const auto &cpu=topology->cpus[n];
         const unsigned core=(cpu.phys_id>>8)&255;
-        if(cpu.cpu_id!=n||(cpu.phys_id&~uint32_t(0x700))||core>=MaxCpus||seen[core])return;
+        if(cpu.cpu_id!=n||(cpu.phys_id&~uint32_t(0x700))||core>=MaxCpus||seen[core]) {
+            IOLog("NABU CPUFREQ: unexpected cpu=%u phys=%x; no votes\n",n,cpu.phys_id);return;
+        }
         seen[core]=true;domain[n]=core<4?1:core<7?2:3;
     }
-    uint64_t previous[MaxCpus]{};unsigned count=0;
-    if(nabu_cpufreq_sample_idle(previous,MaxCpus,&count)||count!=topology->num_cpus)return;
+    // bsd_autoconf() launches this worker before delayed secondary CPUs come
+    // online; wait up to 30 s for all cores to enter PROCESSOR_IDLE/RUNNING.
+    uint64_t previous[MaxCpus]{};unsigned count=0;int rc=-1;unsigned waitedMs=0;
+    for(unsigned attempt=0;attempt<300;++attempt) {
+        rc=nabu_cpufreq_sample_idle(previous,MaxCpus,&count);
+        if(!rc&&count==topology->num_cpus)break;
+        IOSleep(100);waitedMs+=100;
+    }
+    if(rc||count!=topology->num_cpus) {
+        IOLog("NABU CPUFREQ: smp wait timed out rc=%d count=%u expected=%u waited_ms=%u; no votes\n",
+            rc,count,topology->num_cpus,waitedMs);
+        return;
+    }
     const auto osm=ml_io_map(0x18320000,0xc000);
     const auto rawTsens=ml_io_map(0x0c260000,0x4000);
     if(!osm||!rawTsens){IOLog("NABU CPUFREQ: map failure; no votes\n");return;}
@@ -93,9 +108,13 @@ __attribute__((noinline)) static void run() {
         return true;
     };
     Demand small,fast;unsigned cap=0;uint64_t then=mach_absolute_time();
-    if(nabu_cpufreq_sample_idle(previous,MaxCpus,&count)||count!=topology->num_cpus)return;
-    IOLog("NABU CPUFREQ: governor enabled count=%u sample=100ms; bounds=%u-%u/%u-%u/%u-%u/%u-%u\n",count,
-        tables[0].low,tables[0].high,tables[1].low,tables[1].high,
+    if(nabu_cpufreq_sample_idle(previous,MaxCpus,&count)||count!=topology->num_cpus) {
+        IOLog("NABU CPUFREQ: baseline idle sample failed count=%u expected=%u; no votes\n",
+            count,topology->num_cpus);
+        return;
+    }
+    IOLog("NABU CPUFREQ: governor enabled count=%u waited_ms=%u sample=100ms; bounds=%u-%u/%u-%u/%u-%u/%u-%u\n",count,
+        waitedMs,tables[0].low,tables[0].high,tables[1].low,tables[1].high,
         tables[2].low,tables[2].high,tables[3].low,tables[3].high);
     for(unsigned sample=0;;++sample) {
         IOSleep(100);

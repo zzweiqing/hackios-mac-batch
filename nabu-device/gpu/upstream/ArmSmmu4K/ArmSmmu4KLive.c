@@ -260,19 +260,43 @@ static ArmSmmu4KStatus walk(const ArmSmmu4KLiveArena *a,const ArmSmmu4KResult *s
     }
     return ArmSmmu4KSuccess;
 }
-static ArmSmmu4KStatus leaf_index(const ArmSmmu4KLiveArena *a,
-    const ArmSmmu4KResult *shape,uint64_t va,size_t *index,ArmSmmu4KLiveResult *r);
-/* The changed leaves alone, through the table path each one's address takes: before the store (after=0) each holds what the
+/* Resolve the level-3 leaf table page holding va once per 2 MiB span instead
+ * of re-walking uncached page-table DRAM for every 4 KiB leaf slot. */
+static ArmSmmu4KStatus leaf_table_page(const ArmSmmu4KLiveArena *a,
+    const ArmSmmu4KResult *shape,uint64_t va,size_t *table_page,ArmSmmu4KLiveResult *r)
+{
+    size_t page=0;
+    for(unsigned level=shape->start_level;level<3;++level) {
+        unsigned shift=39-9*level,width=level==shape->start_level?a->config.input_bits-shift:9;
+        uint64_t entry=a->mapping[page*512+((va>>shift)&((1u<<width)-1))];++r->descriptor_reads;
+        uint64_t physical=entry&PA_MASK;
+        if(entry!=(physical|3u) || physical<a->config.table_physical ||
+            physical-a->config.table_physical>=shape->table_pages*PAGE)return ArmSmmu4KStateMismatch;
+        page=(size_t)((physical-a->config.table_physical)/PAGE);
+    }
+    *table_page=page;
+    return ArmSmmu4KSuccess;
+}
+/* The changed leaves alone, through the table path each 2 MiB block takes: before the store (after=0) each holds what the
  * operation replaces (nothing for a map, its range's descriptor for an unmap), after it what the operation wrote. */
 static ArmSmmu4KStatus verify_changed(const ArmSmmu4KLiveArena *a,const ArmSmmu4KResult *shape,
     const ArmSmmu4KRange *changes,size_t changed,unsigned map,unsigned after,ArmSmmu4KLiveResult *r)
 {
-    for(size_t i=0;i<changed;++i)for(uint64_t offset=0;offset<changes[i].bytes;offset+=PAGE) {
-        const uint64_t va=changes[i].iova+offset;size_t index;
-        ArmSmmu4KStatus status=leaf_index(a,shape,va,&index,r);if(status!=ArmSmmu4KSuccess)return status;
-        const uint64_t want=(map==after)?descriptor(&changes[i],va):0;
-        ++r->descriptor_reads;
-        if(a->mapping[index]!=want)return ArmSmmu4KStateMismatch;
+    for(size_t i=0;i<changed;++i)for(uint64_t offset=0;offset<changes[i].bytes;) {
+        const uint64_t va=changes[i].iova+offset;
+        const size_t slot=(size_t)((va>>12)&511);
+        uint64_t chunk_pages=512-slot;
+        const uint64_t rem_pages=(changes[i].bytes-offset)/PAGE;
+        if(chunk_pages>rem_pages)chunk_pages=rem_pages;
+        size_t page=0;
+        ArmSmmu4KStatus status=leaf_table_page(a,shape,va,&page,r);if(status!=ArmSmmu4KSuccess)return status;
+        for(size_t k=0;k<chunk_pages;++k) {
+            const uint64_t leaf_va=va+k*PAGE;
+            const uint64_t want=(map==after)?descriptor(&changes[i],leaf_va):0;
+            ++r->descriptor_reads;
+            if(a->mapping[page*512+slot+k]!=want)return ArmSmmu4KStateMismatch;
+        }
+        offset+=chunk_pages*PAGE;
     }
     return ArmSmmu4KSuccess;
 }
@@ -318,21 +342,6 @@ ArmSmmu4KStatus ArmSmmu4KLiveAudit(const ArmSmmu4KLiveArena *a,const ArmSmmu4KLi
     if(leaves!=state->tables.leaf_pages)return ArmSmmu4KArgument;
     status=verify(a,&shape,ranges,count,0,0,0,r);
     r->complete=status==ArmSmmu4KSuccess;return status;
-}
-static ArmSmmu4KStatus leaf_index(const ArmSmmu4KLiveArena *a,
-    const ArmSmmu4KResult *shape,uint64_t va,size_t *index,ArmSmmu4KLiveResult *r)
-{
-    size_t page=0;
-    for(unsigned level=shape->start_level;level<3;++level) {
-        unsigned shift=39-9*level,width=level==shape->start_level?a->config.input_bits-shift:9;
-        uint64_t entry=a->mapping[page*512+((va>>shift)&((1u<<width)-1))];++r->descriptor_reads;
-        uint64_t physical=entry&PA_MASK;
-        if(entry!=(physical|3u) || physical<a->config.table_physical ||
-            physical-a->config.table_physical>=shape->table_pages*PAGE)return ArmSmmu4KStateMismatch;
-        page=(size_t)((physical-a->config.table_physical)/PAGE);
-    }
-    *index=page*512+((va>>12)&511);
-    return ArmSmmu4KSuccess;
 }
 static int overlaps(uint64_t a,uint64_t abytes,uint64_t b,uint64_t bbytes)
 {return a<b+bbytes && b<a+abytes;}
@@ -552,21 +561,35 @@ static ArmSmmu4KStatus update(const ArmSmmu4KLiveArena *a,ArmSmmu4KLiveState *st
 
     /* All validation precedes the first store. Caller keeps every master
      * quiesced and retains both old/new object references through this call. */
-    for(size_t i=0;i<change_count;++i)for(uint64_t offset=0;offset<changes[i].bytes;offset+=PAGE) {
-        uint64_t va=changes[i].iova+offset;size_t index;
-        status=leaf_index(a,&shape,va,&index,r);if(status!=ArmSmmu4KSuccess)goto poisoned;
-        a->mapping[index]=map?descriptor(&changes[i],va):0;++r->descriptor_writes;
+    for(size_t i=0;i<change_count;++i)for(uint64_t offset=0;offset<changes[i].bytes;) {
+        const uint64_t va=changes[i].iova+offset;
+        const size_t slot=(size_t)((va>>12)&511);
+        uint64_t chunk_pages=512-slot;
+        const uint64_t rem_pages=(changes[i].bytes-offset)/PAGE;
+        if(chunk_pages>rem_pages)chunk_pages=rem_pages;
+        size_t page=0;
+        status=leaf_table_page(a,&shape,va,&page,r);if(status!=ArmSmmu4KSuccess)goto poisoned;
+        for(size_t k=0;k<chunk_pages;++k) {
+            const uint64_t leaf_va=va+k*PAGE;
+            a->mapping[page*512+slot+k]=map?descriptor(&changes[i],leaf_va):0;++r->descriptor_writes;
+        }
+        offset+=chunk_pages*PAGE;
     }
     /* Sorted changes reach leaf pages in order, so each changed page is published once. */
     size_t last_page=SIZE_MAX;
-    for(size_t i=0;i<change_count;++i)for(uint64_t offset=0;offset<changes[i].bytes;offset+=PAGE) {
-        size_t index;
-        status=leaf_index(a,&shape,changes[i].iova+offset,&index,r);if(status!=ArmSmmu4KSuccess)goto poisoned;
-        size_t page=index/512;
+    for(size_t i=0;i<change_count;++i)for(uint64_t offset=0;offset<changes[i].bytes;) {
+        const uint64_t va=changes[i].iova+offset;
+        const size_t slot=(size_t)((va>>12)&511);
+        uint64_t chunk_pages=512-slot;
+        const uint64_t rem_pages=(changes[i].bytes-offset)/PAGE;
+        if(chunk_pages>rem_pages)chunk_pages=rem_pages;
+        size_t page=0;
+        status=leaf_table_page(a,&shape,va,&page,r);if(status!=ArmSmmu4KSuccess)goto poisoned;
         if(page!=last_page) {
             if(visibility->publish_table_page(visibility->cookie,a->mapping+page*512,4096)) {status=ArmSmmu4KIoError;goto poisoned;}
             ++r->published_pages;last_page=page;
         }
+        offset+=chunk_pages*PAGE;
     }
     phase_lap(now_us,&phase_start,&phase_us[2]);
 

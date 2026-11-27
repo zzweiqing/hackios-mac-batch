@@ -71,7 +71,7 @@ def main():
                 '(normalized sha256 %s, got %s)' %
                 (PINNED_ARMCPU_COMMIT, PINNED_ARMCPU_SOURCE_SHA256, actual_sha))
         patched = out / 'ArmCpu.cpp'
-        spi_lifecycle = os.environ.get('NABU_WIFI_ATH10K') == '1'
+        spi_lifecycle = os.environ.get('NABU_WIFI_ATH10K') == '1' or os.environ.get('NABU_DPU_VBLANK') == '1'
         patched.write_text(patch_source(source_bytes.decode('utf-8'), spi_lifecycle=spi_lifecycle), encoding='utf-8')
         source = patched
         armcpu_identity = {
@@ -266,6 +266,82 @@ def main():
             boot_pmgr = 'QemuBootPMGR'
             objects += build(root, record, out / 'qemu-pmgr', compile_command,
                              Path(os.environ['UNIXNU_KERNELCACHE']))
+    dpu_vblank = None
+    dpu_vblank_gate = os.environ.get('NABU_DPU_VBLANK', '0')
+    if dpu_vblank_gate not in ('0', '1'):
+        raise SystemExit('NABU_DPU_VBLANK must be zero or one')
+    if args.component == 'ArmDTPlatform' and dpu_vblank_gate == '1':
+        if os.environ.get('NABU_CAPTURE_LOG') != '1':
+            raise SystemExit('DPU VBlank requires NABU_CAPTURE_LOG=1')
+        device = Path(os.environ.get('UNIXNU_DEVICE', root)).resolve()
+        vb_names = ('platform/NabuDpuVBlank.h', 'platform/NabuDpuVBlank.cpp', 'scripts/nabu_dpu_vblank_source.py')
+        vb_files = {}
+        for rel in vb_names:
+            candidate_path = (device / rel).resolve()
+            if not candidate_path.is_file() or (device / rel).is_symlink() or any(
+                    parent.is_symlink() for parent in (device / rel).parents):
+                raise SystemExit('Missing or linked DPU VBlank input: ' + rel)
+            vb_files[rel] = candidate_path.read_bytes()
+        vb_out = out / 'dpu-vblank'
+        vb_out.mkdir(parents=True, exist_ok=False)
+        vb_stage = vb_out / 'source'
+        for rel, data in vb_files.items():
+            staged_path = vb_stage / rel
+            staged_path.parent.mkdir(parents=True, exist_ok=True)
+            staged_path.write_bytes(data)
+        vb_digest = hashlib.sha256()
+        for rel, data in sorted(vb_files.items()):
+            vb_digest.update(rel.encode('utf-8') + b'\0' + data.replace(b'\r\n', b'\n'))
+        vb_identity = vb_digest.hexdigest()
+        vb_source = vb_stage / 'platform/NabuDpuVBlank.cpp'
+        vb_obj = vb_out / 'NabuDpuVBlank.o'
+        vb_cmd = compile_command(record, vb_source, vb_obj) + [
+            '-I', str(root / '.cache/xnu-work/osfmk'),
+            '-I', str(vb_stage / 'platform'),
+            '-mgeneral-regs-only',
+            '-DXNU_NABU_DPU_VBLANK=1',
+            '-DNABU_DPU_VBLANK_SOURCE_ID="' + vb_identity + '"',
+        ]
+        vb_cmd_path = vb_out / 'NabuDpuVBlank-compile-command.json'
+        vb_log_path = vb_out / 'NabuDpuVBlank-compile.log'
+        vb_cmd_path.write_text(json.dumps(vb_cmd, indent=2) + '\n', encoding='utf-8')
+        result = subprocess.run(vb_cmd, cwd=record['directory'], capture_output=True)
+        vb_log_path.write_bytes(result.stdout + result.stderr)
+        if recipe.read_bytes() != recipe_bytes:
+            raise SystemExit('DPU VBlank build modified the original XNU compile record')
+        if result.returncode:
+            raise SystemExit(result.stderr.decode('utf-8', errors='replace')[-4000:])
+        vb_obj_bytes = vb_obj.read_bytes()
+        check_object(vb_obj_bytes)
+        objects.append(vb_obj)
+        for rel, data in vb_files.items():
+            if (device / rel).read_bytes() != data or (vb_stage / rel).read_bytes() != data:
+                raise SystemExit('DPU VBlank source changed while compiling: ' + rel)
+        dpu_vblank = {
+            'enabled': True,
+            'default': 'off',
+            'build_gate': 'NABU_DPU_VBLANK=1',
+            'boot_arg': 'nabu-dpu-vblank=1',
+            'interval_arg': 'nabu-dpu-vblank-ms=N (1000..60000, default 5000)',
+            'intid': 115,
+            'source_identity': vb_identity,
+            'sources': {
+                rel: {
+                    'sha256': hashlib.sha256(data).hexdigest(),
+                    'lf_sha256': hashlib.sha256(data.replace(b'\r\n', b'\n')).hexdigest(),
+                    'bytes': len(data),
+                    'staged_path': str(vb_stage / rel),
+                }
+                for rel, data in sorted(vb_files.items())
+            },
+            'object': str(vb_obj),
+            'object_sha256': hashlib.sha256(vb_obj_bytes).hexdigest(),
+            'compile_command': vb_cmd,
+            'compile_command_path': str(vb_cmd_path),
+            'compile_log': str(vb_log_path),
+            'runtime_qualified': False,
+            'hardware_tested': False,
+        }
     peripherals = None
     if args.component == 'ArmDTPlatform':
         from nabu_peripheral_build import build as build_peripherals
@@ -290,6 +366,7 @@ def main():
         'usb_probe': usb_probe,
         'usb_cdc': usb_cdc,
         'heartbeat': heartbeat,
+        'dpu_vblank': dpu_vblank,
         'peripherals': peripherals,
         'architecture': 'arm64', 'deployment': 'iOS 17.0', 'runtime_qualified': False,
     }, indent=2) + '\n', encoding='utf-8')

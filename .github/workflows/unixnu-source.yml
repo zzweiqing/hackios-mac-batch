@@ -99,6 +99,10 @@ on:
         description: Turnip-only completion observation on the four-patch baseline; preserves wait and callback behavior
         type: boolean
         default: false
+      extra_features:
+        description: Comma-separated opt-in features (dpu-vblank or turnip-cs-dedup); empty disables all
+        type: string
+        default: ""
 permissions:
   contents: read
 concurrency:
@@ -147,6 +151,7 @@ jobs:
           COMPLETION_FIX: ${{ inputs.completion_fix }}
           COMPLETION_OBSERVE: ${{ inputs.completion_observe }}
           TURNIP_RANGE_DEDUP: ${{ inputs.turnip_range_dedup }}
+          EXTRA_FEATURES: ${{ inputs.extra_features }}
         run: |
           test "$FPS_OPT" != true
           test "$TURNIP_RANGE_DEDUP" != true
@@ -206,6 +211,22 @@ jobs:
             test "$GPU_USERPROBE" = true && test "$CAPTURE_LOGS" = true
             test "$REQUESTED_CONFIG" = nabu_ufs_gpu_metal_defconfig
             log_args+=(--ui-watch)
+          fi
+          if [ -n "$EXTRA_FEATURES" ]; then
+            case "$EXTRA_FEATURES" in
+              *[!a-z,-]*|,*|*,|*,,*) printf '%s\n' 'Invalid extra_features selection' >&2; exit 2 ;;
+            esac
+            IFS=',' read -r -a extra_values <<< "$EXTRA_FEATURES"
+            for feat in "${extra_values[@]}"; do
+              case "$feat" in
+                dpu-vblank)
+                  if [ "$CAPTURE_LOGS" != true ] || [ "$REQUESTED_CONFIG" != nabu_ufs_gpu_metal_defconfig ]; then
+                    printf '%s\n' 'DPU VBlank requires captured Metal profile' >&2; exit 2
+                  fi
+                  log_args+=(--dpu-vblank) ;;
+                *) printf '%s\n' 'Invalid kernel extra_features token' >&2; exit 2 ;;
+              esac
+            done
           fi
           python3 source-ci/prepare_source.py --upstream unixnu --device nabu-device --profile "$REQUESTED_CONFIG" --report "$RUNNER_TEMP/source-prepare.json" "${log_args[@]}"
       - name: Fetch the pinned private small input
@@ -352,12 +373,25 @@ jobs:
           COMPLETION_FIX: ${{ inputs.completion_fix }}
           COMPLETION_OBSERVE: ${{ inputs.completion_observe }}
           TURNIP_RANGE_DEDUP: ${{ inputs.turnip_range_dedup }}
+          EXTRA_FEATURES: ${{ inputs.extra_features }}
         run: |
           test "$GPU_CLIENTS_24" != true
           test -z "$PERIPHERAL_UNITS"
           test "$WIFI_RADIO" != true && test "$WIFI_ATH10K" != true && test "$HALL_SENSOR" != true && test "$DPU_SNAPSHOT" != true && test "$BACKLIGHT" != true && test "$BACKLIGHT_POWER" != true
           fps_args=()
           if [ "$TURNIP_RANGE_DEDUP" = true ]; then fps_args+=(--turnip-range-dedup); fi
+          if [ -n "$EXTRA_FEATURES" ]; then
+            case "$EXTRA_FEATURES" in
+              *[!a-z,-]*|,*|*,|*,,*) printf '%s\n' 'Invalid extra_features selection' >&2; exit 2 ;;
+            esac
+            IFS=',' read -r -a extra_values <<< "$EXTRA_FEATURES"
+            for feat in "${extra_values[@]}"; do
+              case "$feat" in
+                turnip-cs-dedup) fps_args+=(--turnip-cs-dedup) ;;
+                *) printf '%s\n' 'Invalid turnip extra_features token' >&2; exit 2 ;;
+              esac
+            done
+          fi
           if [ "$FPS_OPT" = true ]; then fps_args+=(--fps-opt); fi
           if [ "$WALLPAPER_FIX" = true ]; then
             test "$FPS_OPT" = true

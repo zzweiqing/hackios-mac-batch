@@ -105,7 +105,7 @@ class NativeAdrenoA6xxPower final {
     IOReturn update(uint32_t, uint32_t, uint32_t, uint32_t);
     IOReturn poll(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
     IOReturn ring();
-    IOReturn buildTables(uint32_t requestedLevel);
+    IOReturn buildTables(uint32_t requestedLevel, uint32_t topDdrKbps);
     IOReturn openQmp();
     IOReturn sendQmp(const char *);
     IOReturn voteRails();
@@ -121,9 +121,11 @@ public:
 
     /* doorbell is the AOP IPC register (byte offset, value) in the doorbell window.
      * gpuLevel is the requested static HFI GPU level (0/1 keep the legacy
-     * two-level table; 2..6 build the full seven-level table). */
+     * two-level table; 2..6 build the full seven-level table). gpuDdrKbps is
+     * an opt-in level-6 DDR bandwidth override (0 keeps the default LUT). */
     IOReturn enableCx(const NativeAdrenoA6xxIo &, uint32_t doorbellOffset,
-                      uint32_t doorbellValue, uint32_t gpuLevel);
+                      uint32_t doorbellValue, uint32_t gpuLevel,
+                      uint32_t gpuDdrKbps = 0);
     IOReturn enableGx();
     IOReturn stop(bool dmaStopped);
     const NativeAdrenoA6xxTables &tables() const { return tables_; }
